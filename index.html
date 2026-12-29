@@ -27,7 +27,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 header{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}h1{font-size:1.25rem}
 select,input,textarea{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%}
 .who{display:flex;align-items:center;gap:6px}.who select{width:auto;min-width:130px}
-nav{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:14px 0}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px;margin:14px 0}
 button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
 button.p{background:var(--acc);border-color:var(--acc);color:var(--on);font-weight:600}
 button.danger{color:var(--bad)}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
@@ -50,8 +50,8 @@ progress{width:100%;height:8px;accent-color:var(--acc)}
 #toast{position:fixed;bottom:14px;inset-inline:16px;background:var(--ink);color:var(--bg);padding:10px 14px;border-radius:8px;z-index:9}#toast:empty{display:none}
 </style>
 <div class="wrap">
-<header><h1>إدارة مركز الصيانة</h1><button type="button" data-a="sheet">📊 Google Sheet</button>
-<div class="who"><label for="me" class="m">أنا:</label><select id="me"></select></div></header>
+<header><h1>إدارة مركز الصيانة</h1><button type="button" data-a="sheet" id="bs" hidden>📊 Google Sheet</button>
+<div class="who"><span id="me" class="m"></span><button type="button" data-a="names" id="bn" hidden>👥 الأسماء</button><button type="button" data-a="perms" id="bp" hidden>🔑 الصلاحيات</button><button type="button" data-a="out">خروج</button></div></header>
 <div id="status" class="note">جاري تحميل البيانات…</div>
 <nav id="nav"></nav>
 <div class="bar"><input id="q" placeholder="بحث بالعميل أو السيريال…" aria-label="بحث"><span id="btns" class="bar" style="margin:0"></span></div>
@@ -64,8 +64,8 @@ progress{width:100%;height:8px;accent-color:var(--acc)}
 <script>
 const DEF=['استلام الجهاز وتسجيل بياناته','التصوير والفحص الظاهري','فحص الأجزاء وعمل المقايسة','موافقة العميل على المقايسة','الفك','الغسيل والتنظيف','توفير قطع الغيار','أعمال المخرطة / التشغيل الخارجي','غسيل السربنتينه','تغيير السيرفيس','مراجعة لوحة الكهرباء','التجميع','اختبار الكمبرسور','الدهان','المراجعة النهائية','التسليم للعميل'];
 const NEEDWHO=['الفك','الغسيل والتنظيف'];
-const COLS=['reports','external','internal','staff','config'];
-const D={reports:{},external:{},internal:{},staff:{},config:{}};
+const COLS=['reports','external','internal','staff','config','followups','contracts'];
+const D={reports:{},external:{},internal:{},staff:{},config:{},followups:{},contracts:{}};
 let assets=null,db=null,dl=null,uid=null,ready=false,tab='internal',job=null,cur=null;
 const $=i=>document.getElementById(i);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -79,18 +79,47 @@ let tt;function toast(m){$('toast').textContent=m;clearTimeout(tt);tt=setTimeout
 const merge=(a,b)=>{const o={...a};for(const k in b)o[k]=b[k]&&typeof b[k]=='object'&&!Array.isArray(b[k])?merge(o[k]||{},b[k]):b[k];return o};
 
 async function write(op,col,id,data){
+ if(op=='update'&&col=='internal'&&data?.steps){
+  const [sid,v]=Object.entries(data.steps)[0];
+  data={...data,act:{step:sid,op:v.removed?'rmstep':v.skip?'skip':v.done?'done':'note' in v?'note':v.title?'addstep':'undo'}};
+ }
  if(!ready){toast('استنى تحميل البيانات');return false}
  try{
   const sync=()=>{if(col!='staff')queueSync()};
   if(db){const r=db.doc(col+'/'+id);await(op=='del'?r.delete():r[op](data))}
   else{if(op=='del')delete D[col][id];else D[col][id]=op=='set'?data:merge(D[col][id],data);ls('mc-data',JSON.stringify(D));draw()}
   if(col=='internal'&&op!='del')await autoReport(id);
+  if((col=='internal'||col=='external')&&op=='update')await autoFollow(col,id);
   sync();
   return true
  }catch(e){toast('لم يتم الحفظ. تأكد من الاتصال ومن أن حسابك له صلاحية التعديل.');return false}
 }
-function me(){const s=D.staff[$('me').value];return s?s.name:''}
-function needMe(){if(me())return true;toast('اختار اسمك الأول من فوق (أنا:)');$('me').focus();return false}
+/* the name and permissions come from the signed-in email; firestore rules enforce the same roles */
+const ROLES={'ammarabdo126@gmail.com':'manager','enmgha90@gmail.com':'supervisor','moha1242002@gmail.com':'engineer'};
+const RNAME={manager:'المدير',supervisor:'المشرف',engineer:'المهندس'};
+const role=()=>ROLES[window.backend.email()]||'engineer';
+const nameOf=r=>D.config.names?.[r]||(r=='manager'?'عمار':RNAME[r]);
+function me(){return nameOf(role())}
+function needMe(){return ready?true:(toast('استنى تحميل البيانات'),false)}
+/* what each role may do; the manager changes it from "الصلاحيات", and firestore rules read the same document */
+const PERMS=[['intake','استلام جهاز وتعديل بياناته',1,0],['external','إنشاء وتعديل المهام الخارجية',1,0],['work','تعليم الخطوات "تمّت" وإضافة صور ونوع العمل',1,1],['extwork','بدء وإنهاء المهمة الخارجية',1,1],['reports','كتابة تقرير وتعديل تقاريره',1,1],['editReports','تعديل تقارير الآخرين',1,0],['undo','التراجع عن خطوة وإعادة فتح مهمة',1,0],['addstep','إضافة خطوة',1,0],['rmstep','حذف خطوة',0,0],['delete','حذف مهام وتقارير',0,0],['photos','حذف صور',0,0],['template','تعديل الخطوات الثابتة',0,0]];
+const has=(r,k)=>r=='manager'||(D.config.perms?.[r]?.[k]??!!PERMS.find(p=>p[0]==k)[r=='supervisor'?2:3]);
+function can(a,id){
+ const r=role();if(r=='manager')return true;
+ const P=k=>has(r,k);
+ if(['sheet','names','perms','fdrop','cedit','cdel'].includes(a)||(a=='new'&&tab=='contracts'))return false;
+ if(a=='push'||a=='fdate')return P('external');
+ if(a=='new')return P({internal:'intake',external:'external',reports:'reports'}[tab]);
+ if(a=='edit')return tab=='internal'?P('intake'):tab=='external'?P('external'):P('editReports')||(P('reports')&&D.reports[id]?.uid==uid);
+ const k={del:'delete',rmpic:'photos',rmstep:'rmstep',addstep:'addstep',undo:'undo',reopen:'undo',tpl:'template',done:'work',skip:'work',note:'work',start:'extwork',finish:'extwork',rep:'reports'}[a];
+ return k?P(k):true
+}
+function permsForm(){
+ cur=null;
+ $('form').innerHTML='<h2>الصلاحيات</h2><p class="m">المدير له كل الصلاحيات دايمًا.</p>'+['supervisor','engineer'].map(r=>`<h3 style="margin-top:14px">${esc(nameOf(r))}${nameOf(r)==RNAME[r]?'':' · '+RNAME[r]}</h3>`+PERMS.map(([k,l])=>`<label style="font-weight:400"><input type="checkbox" style="width:auto" data-r="${r}" data-p="${k}" ${has(r,k)?'checked':''}> ${l}</label>`).join('')).join('')+'<div class="acts"><button class="p">حفظ</button><button type="button" data-a="close">إلغاء</button></div>';
+ $('form').onsubmit=async e=>{e.preventDefault();const out={supervisor:{},engineer:{}};$('form').querySelectorAll('[data-p]').forEach(c=>out[c.dataset.r][c.dataset.p]=c.checked);if(await write('set','config','perms',out))close()};
+ $('sheet').hidden=false
+}
 const stamp=()=>({by:me(),uid:uid||'',at:Date.now()});
 
 /* photos */
@@ -131,6 +160,7 @@ const close=()=>{$('sheet').hidden=true;cur=null};
 const ask=(t,fn)=>sheet(t,[],{},fn,'تأكيد');
 
 const F={
+ contracts:[['customer','اسم الشركة','',0,1],['contact','الشخص المسؤول'],['phone','التليفون','tel'],['phone2','تليفون تاني / إيميل'],['site','العنوان'],['compressors','الكمبروسورات اللي عندهم (كل واحد في سطر: الموديل - السيريال)','area'],['next','ميعاد الزيارة الجاية','date',0,1],['notes','ملاحظات العقد','area']],
  reports:[['date','التاريخ','date'],['customer','اسم العميل / الشركة','',0,1],['site','الموقع'],['equipment','المعدة / موديل الكمبروسور','',0,1],['serial','الرقم المسلسل'],['hours','ساعات التشغيل'],['type','نوع التقرير','select',['زيارة دورية','عطل','صيانة طارئة','عمرة','تغيير سيل','معاينة','أخرى']],['fault','الشكوى / العطل','area'],['work','الأعمال التي تمت','area'],['parts','قطع الغيار المستخدمة','area'],['advice','التوصيات','area'],['tech','الفني المسؤول']],
  external:[['date','تاريخ البلاغ','date'],['kind','نوع المهمة','select',['عطل','صيانة طارئة','زيارة خارجية']],['priority','الأولوية','select',['عاجل جدًا','عاجل','عادي']],['customer','العميل','',0,1],['site','العنوان / الموقع'],['phone','تليفون العميل','tel'],['equipment','المعدة / الموديل'],['fault','وصف العطل','area',0,1],['tech','الفني المكلف']],
  internal:[['date','تاريخ الاستلام','date'],['device','الجهاز اللي جه المركز','select',['كمبروسور','مجفف','أخرى']],['deviceOther','اكتب نوع الجهاز'],['kind','نوع العمل','select',['عمرة','تغيير سيل','أخرى']],['kindOther','اكتب العطل / الشغل المطلوب'],['customer','العميل','',0,1],['phone','تليفون العميل','tel'],['equipment','الماركة / الموديل','',0,1],['serial','الرقم المسلسل'],['due','ميعاد التسليم المتوقع','date'],['fault','حالة الجهاز عند الاستلام','area'],['tech','الفني المسؤول']]};
@@ -143,6 +173,48 @@ async function autoReport(id){
  const ok=await write('set','reports',rid,{date:today(),customer:j.customer||'',site:'',equipment:[val(j,'device'),j.equipment].filter(Boolean).join(' '),serial:j.serial||'',hours:'',type:['عمرة','تغيير سيل'].includes(j.kind)?j.kind:'أخرى',fault:j.fault||'',work,parts:'',advice:'',tech:j.tech||'',no:nextNo('reports'),jobNo:j.no,...stamp()});
  if(ok){await write('update','internal',id,{reported:true});toast('خلصت المهمة، واتعمل لها تقرير في "التقارير"')}
 }
+/* periodic follow-ups: one reminder per finished job, a month after it finished */
+const ymd=d=>new Date(d).toLocaleDateString('en-CA');
+const addMonth=(d,n=1)=>{const x=new Date(d+'T12:00'),day=x.getDate();x.setMonth(x.getMonth()+n);if(x.getDate()!=day)x.setDate(0);return ymd(x)};
+async function autoFollow(col,id){
+ const x=D[col][id],fid=col+'-'+id;if(!x||D.followups[fid]||x.contract)return;
+ let end;
+ if(col=='internal'){const st=stepsOf(x);if(!st.length||st.some(t=>!t.done))return;end=Math.max(...st.map(t=>t.at||0))}
+ else{if(x.status!='تمت')return;end=x.doneAt}
+ await write('set','followups',fid,{customer:x.customer||'',phone:x.phone||'',site:x.site||'',equipment:[val(x,'device'),x.equipment].filter(Boolean).join(' '),serial:x.serial||'',source:(col=='internal'?'صيانة داخلية':'مهمة خارجية')+' رقم '+x.no,due:addMonth(ymd(end||Date.now()),3),m:3,status:'',...stamp()})
+}
+let filled=false;
+async function backfill(){
+ if(filled||role()!='manager')return;filled=true;
+ // reminders made while the interval was one month move to three
+ for(const f of list('followups'))if(!f.status&&!f.m)await write('update','followups',f.id,{due:addMonth(f.due,2),m:3});
+ for(const c of ['internal','external'])for(const x of list(c))await autoFollow(c,x.id)
+}
+const byDue=a=>a.sort((a,b)=>String(a.due).localeCompare(String(b.due)));
+const openFollow=()=>byDue(list('followups').filter(x=>!x.status).map(x=>({...x,key:'f:'+x.id})));
+const openContracts=()=>byDue(list('contracts').map(x=>({...x,key:'c:'+x.id,due:x.next})));
+const dueCount=a=>a.filter(x=>x.due<=soonDate()).length;
+const soonDate=()=>ymd(Date.now()+7*864e5);
+function followCard(x){
+ const c=x.key[0]=='c',late=x.due<today(),near=x.due<=soonDate();
+ const tel=x.phone?`<a href="tel:${esc(x.phone.replace(/[^\d+]/g,''))}">${esc(x.phone)}</a>`:'';
+ return `<div class="card"><div class="row"><b>${esc(x.customer)}</b><span class="tag ${late?'bad':near?'warn':'good'}">${late?'فات ميعادها · ':''}${esc(x.due)}</span></div><div class="m">${c?'عقد صيانة شهري':esc(x.source)}</div><div>${[x.contact&&esc(x.contact),tel,x.phone2&&esc(x.phone2),x.site&&esc(x.site)].filter(Boolean).join(' · ')}</div><div class="m">${c?nl(x.compressors):esc([x.equipment,x.serial].filter(Boolean).join(' · '))}</div>${x.notes?`<div class="m">${nl(x.notes)}</div>`:''}<div class="acts">${btn('push','➜ ودّيها المهام الخارجية',x.key,'p')}${c?btn('cedit','تعديل',x.id)+btn('cdel','حذف',x.id,'danger'):btn('fdate','تغيير الميعاد',x.id)+btn('fdrop','إلغاء المتابعة',x.id,'danger')}</div></div>`
+}
+function followAction(a,id){
+ if(a=='cedit')return edit('contracts',id);
+ if(a=='cdel')return ask('تحذف الشركة وعقدها؟',()=>write('del','contracts',id));
+ if(a=='fdrop')return ask('تلغي المتابعة دي؟',()=>write('update','followups',id,{status:'ملغية'}));
+ if(a=='fdate')return sheet('ميعاد المتابعة',[['due','الميعاد','date',0,1]],{due:D.followups[id].due},v=>write('update','followups',id,{due:v.due,m:3}));
+ const c=id[0]=='c',key=id.slice(2),col=c?'contracts':'followups',x=D[col][key];
+ return ask(`تضيف "${x.customer}" للمهام الخارجية؟`,async()=>{
+  const nid=newId(),doc={date:today(),kind:'زيارة خارجية',priority:'عادي',customer:x.customer,site:x.site||'',phone:x.phone||'',equipment:c?(x.compressors||'').split('\n').filter(Boolean).join('، '):[x.equipment,x.serial].filter(Boolean).join(' · '),fault:c?'زيارة صيانة دورية (عقد)':'متابعة دورية بعد '+x.source,tech:'',contract:c?key:'',status:'جديدة',no:nextNo('external'),...stamp()};
+  if(!await write('set','external',nid,doc))return false;
+  const next=c?addMonth(x.next>today()?x.next:today()):null;
+  const ok=await write('update',col,key,c?{next}:{status:'اتنقلت'});
+  if(ok)toast('اتضافت للمهام الخارجية');return ok
+ })
+}
+
 /* Google Sheet: the whole table is resent, so edits and deletes stay in step */
 let syncT;
 function queueSync(){clearTimeout(syncT);syncT=setTimeout(syncSheet,4000)}
@@ -172,7 +244,7 @@ const nextNo=c=>Math.max(0,...list(c).map(x=>x.no||0))+1;
 function edit(col,id,preset){
  if(!needMe())return;
  const old=id?D[col][id]:null;
- sheet(old?'تعديل':{reports:'تقرير جديد',external:'مهمة خارجية جديدة',internal:'استلام جهاز'}[col],!assets?F[col]:col=='internal'?F[col].flatMap(f=>f[0]=='fault'?[f,['photos','صور الجهاز عند الاستلام','file']]:[f]):col=='reports'?F[col].flatMap(f=>RP[f[0]]?[f,[...RP[f[0]],'file']]:[f]):F[col],{...(old||{date:today(),...preset}),photos:''},async v=>{
+ sheet(old?'تعديل':{contracts:'شركة بعقد صيانة',reports:'تقرير جديد',external:'مهمة خارجية جديدة',internal:'استلام جهاز'}[col],!assets?F[col]:col=='internal'?F[col].flatMap(f=>f[0]=='fault'?[f,['photos','صور الجهاز عند الاستلام','file']]:[f]):col=='reports'?F[col].flatMap(f=>RP[f[0]]?[f,[...RP[f[0]],'file']]:[f]):F[col],{...(old||{date:today(),...preset}),photos:''},async v=>{
   for(const k of PKEYS)if(v[k])v[k]=[...(old?.[k]||[]),...await upload(v[k])];
   if(old)return write('update',col,id,{...v,editedBy:me()});
   const doc={...v,no:nextNo(col),...stamp()};
@@ -209,25 +281,25 @@ async function print(col,id){
 
 /* views */
 const match=x=>{const q=$('q').value.trim().toLowerCase();return !q||[x.customer,x.serial,x.equipment,x.no,val(x,'device'),val(x,'kind')].join(' ').toLowerCase().includes(q)};
-const btn=(a,t,id='',c='')=>`<button type="button" class="${c}" data-a="${a}" data-id="${esc(id)}">${t}</button>`;
+const btn=(a,t,id='',c='')=>!can(a,id)?'':`<button type="button" class="${c}" data-a="${a}" data-id="${esc(id)}">${t}</button>`;
 const head=x=>`<div class="row"><b>#${x.no} · ${esc(x.customer)}</b>`;
 const sub=x=>`<div class="m">${esc([val(x,'device'),val(x,'kind')&&tab=='internal'?val(x,'kind'):'',x.equipment,x.serial,x.date].filter(Boolean).join(' · '))}</div>`;
 function draw(){
- const sel=$('me').value||ls('mc-me');
- $('me').innerHTML='<option value="">اختار اسمك</option>'+list('staff').map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')+'<option value="+">+ اسم جديد</option>';
- if(D.staff[sel])$('me').value=sel;
+ $('me').textContent=me()+(me()==RNAME[role()]?'':' · '+RNAME[role()]);$('bn').hidden=$('bs').hidden=$('bp').hidden=role()!='manager';
  const openJobs=list('internal').filter(j=>stepsOf(j).some(s=>!s.done)).length,openExt=list('external').filter(t=>t.status!='تمت').length;
- $('nav').innerHTML=[['internal',`المهام الداخلية (${openJobs})`],['external',`المهام الخارجية (${openExt})`],['reports','التقارير']].map(([k,t])=>`<button data-a="tab" data-id="${k}" aria-current="${tab==k}">${t}</button>`).join('');
+ $('nav').innerHTML=[['internal',`المهام الداخلية (${openJobs})`],['external',`المهام الخارجية (${openExt})`],['reports','التقارير'],['follow',`متابعات دورية (${dueCount(openFollow())})`],['contracts',`عقود الصيانة (${dueCount(openContracts())})`]].map(([k,t])=>`<button data-a="tab" data-id="${k}" aria-current="${tab==k}">${t}</button>`).join('');
  const j=job&&D.internal[job];
- $('btns').innerHTML=btn('new',{internal:'+ استلام جهاز',external:'+ مهمة خارجية',reports:'+ تقرير جديد'}[tab],'','p')+(tab=='internal'?btn('tpl','الخطوات الثابتة'):'');
+ $('btns').innerHTML=tab=='follow'?'':btn('new',{internal:'+ استلام جهاز',external:'+ مهمة خارجية',reports:'+ تقرير جديد',contracts:'+ شركة بعقد صيانة'}[tab],'','p')+(tab=='internal'?btn('tpl','الخطوات الثابتة'):'');
  $('q').parentElement.hidden=!!(tab=='internal'&&j);
  let h='';
  if(tab=='internal'&&j){
   const st=stepsOf(j),n=st.filter(s=>s.done).length;
   const log=Object.values(j.log||{}).sort((a,b)=>b.at-a.at);
-  h=`<div class="bar">${btn('back','→ رجوع للقائمة')}</div><div class="card">${head(j)}<span class="tag">${esc(val(j,'kind'))}</span></div>${sub(j)}<div class="m">${esc(j.fault)}</div>${j.photos?.length?`<div class="pics">${j.photos.map((p,i)=>`<button type="button" data-a="view" data-id="${esc(p)}"><img src="${esc(pic(p))}" alt="صورة ${i+1}"></button>`).join('')}</div>`:''}${assets?`<div class="acts"><label class="pick">📷 صوّر دلوقتي<input type="file" class="add" accept="image/*" capture="environment"></label><label class="pick">إضافة من المعرض<input type="file" class="add" accept="image/*" multiple></label></div>`:''}<progress max="${st.length||1}" value="${n}"></progress><div>${n} من ${st.length} خطوة</div><div class="acts">${btn('edit','تعديل البيانات',job)}${btn('print','طباعة',job)}${btn('rep','عمل تقرير',job)}${btn('del','حذف',job,'danger')}</div></div>
+  h=`<div class="bar">${btn('back','→ رجوع للقائمة')}</div><div class="card">${head(j)}<span class="tag">${esc(val(j,'kind'))}</span></div>${sub(j)}<div class="m">${esc(j.fault)}</div>${j.photos?.length?`<div class="pics">${j.photos.map((p,i)=>`<button type="button" data-a="view" data-id="${esc(p)}"><img src="${esc(pic(p))}" alt="صورة ${i+1}"></button>`).join('')}</div>`:''}${assets&&can('done')?`<div class="acts"><label class="pick">📷 صوّر دلوقتي<input type="file" class="add" accept="image/*" capture="environment"></label><label class="pick">إضافة من المعرض<input type="file" class="add" accept="image/*" multiple></label></div>`:''}<progress max="${st.length||1}" value="${n}"></progress><div>${n} من ${st.length} خطوة</div><div class="acts">${btn('edit','تعديل البيانات',job)}${btn('print','طباعة',job)}${btn('rep','عمل تقرير',job)}${btn('del','حذف',job,'danger')}</div></div>
   <div class="card">${st.map((s,i)=>`<div class="step ${s.done?'done':''}">${s.done?btn('undo','↩ تراجع',s.id):btn('done','تمّت؟',s.id,'p')}<div><b>${i+1}. ${esc(s.title)}</b>${s.skip?'<div class="warn">لا يحتاج</div>':''}${s.title=='الدهان'&&!s.done?`<div class="acts">${btn('skip','لا يحتاج',s.id)}</div>`:''}${s.note?`<div>نوع العمل: ${nl(s.note)}</div>`:''}${s.title.includes('المخرطة')?`<div class="acts">${btn('note',s.note?'تعديل نوع العمل':'✏️ اكتب نوع العمل',s.id)}</div>`:''}${s.done&&s.who?`<div>القائم بالعمل: ${esc(s.who)}</div>`:''}${s.done?`<div class="m">علّم عليها: ${esc(s.by)} · ${when(s.at)}</div>`:''}</div>${btn('rmstep','حذف',s.id,'danger')}</div>`).join('')}<div class="acts">${btn('addstep','+ إضافة خطوة','','p')}</div></div>
   ${log.length?`<details class="card"><summary>سجل الحركة (${log.length})</summary>${log.map(l=>`<div class="m">${esc(l.by)} ${esc(l.what)}: ${esc(l.title)} · ${when(l.at)}</div>`).join('')}</details>`:''}`
+ }else if(tab=='follow'||tab=='contracts'){
+  h=(tab=='follow'?openFollow():openContracts()).filter(match).map(followCard).join('')||`<div class="card m">${tab=='follow'?'مفيش متابعات دلوقتي.':'مفيش عقود صيانة متسجلة.'}</div>`
  }else{
   h=list(tab).filter(match).map(x=>{
    if(tab=='internal'){const st=stepsOf(x),n=st.filter(s=>s.done).length,nx=st.find(s=>!s.done),late=nx&&x.due&&x.due<today();
@@ -248,7 +320,12 @@ document.addEventListener('click',e=>{
  if(a=='back'){job=null;return draw()}
  if(a=='open'){job=id;return draw()}
  if(a=='print')return print(tab,id);
- if(a=='view'){sheet('صورة الجهاز',[],{},()=>{},'تمام');$('form').querySelector('h2').insertAdjacentHTML('afterend',`<img src="${esc(pic(id))}" alt="صورة الجهاز">`);const r=b.dataset.r,f=b.dataset.f;if(assets&&(r||job)){$('form').querySelector('.acts').insertAdjacentHTML('beforeend',btn('rmpic','حذف الصورة',id,'danger'));const rm=$('form').querySelector('[data-a=rmpic]');if(r){rm.dataset.r=r;rm.dataset.f=f}}return}
+ if(a=='view'){sheet('صورة الجهاز',[],{},()=>{},'تمام');$('form').querySelector('h2').insertAdjacentHTML('afterend',`<img src="${esc(pic(id))}" alt="صورة الجهاز">`);const r=b.dataset.r,f=b.dataset.f;if(assets&&(r||job)){$('form').querySelector('.acts').insertAdjacentHTML('beforeend',btn('rmpic','حذف الصورة',id,'danger'));const rm=$('form').querySelector('[data-a=rmpic]');if(r&&rm){rm.dataset.r=r;rm.dataset.f=f}}return}
+ if(a=='out')return window.backend.signOut();
+ if(!can(a,id))return toast('الإجراء ده مش من صلاحياتك');
+ if(a=='names')return sheet('أسماء الفريق',Object.entries(RNAME).map(([k,l])=>[k,l,'',0,1]),Object.fromEntries(Object.keys(RNAME).map(k=>[k,nameOf(k)])),v=>write('set','config','names',v));
+ if(['push','fdate','fdrop','cedit','cdel'].includes(a))return followAction(a,id);
+ if(a=='perms')return permsForm();
  if(a=='sheet')return sheet('ربط Google Sheet',[['url','لينك السكريبت (آخره /exec)','url']],{url:D.config.sheet?.url},async v=>{if(v.url&&!v.url.startsWith('https://script.google.com/')){toast('اللينك لازم يبدأ بـ https://script.google.com/');return false}const ok=await write('set','config','sheet',{url:v.url});if(ok)await syncSheet(true);return ok},'حفظ وتحديث الشيت');
  if(!needMe())return;
  if(a=='rmpic'&&b.dataset.r){const r=b.dataset.r,f=b.dataset.f;return ask('تحذف الصورة دي نهائيًا؟',async()=>{const ok=await write('update','reports',r,{[f]:(D.reports[r][f]||[]).filter(p=>p!=id),editedBy:me()});if(ok)assets.delete(id).catch(()=>{});return ok})}
@@ -260,7 +337,7 @@ document.addEventListener('click',e=>{
  if(a=='start')return write('update','external',id,{status:'جاري',startBy:me(),startAt:Date.now()});
  if(a=='finish')return write('update','external',id,{status:'تمت',doneBy:me(),doneAt:Date.now()});
  if(a=='reopen')return ask('تعيد فتح المهمة؟',()=>write('update','external',id,{status:'جاري',doneBy:'',doneAt:0}));
- if(a=='done'){const s=j.steps[id];const save=who=>write('update','internal',job,{steps:{[id]:{done:true,who,...stamp()}},log:logEntry(s.title,'علّم تمّت')});if(NEEDWHO.includes(s.title))return sheet(`خطوة "${s.title}" تمت`,[['who','القائم بالعمل','select',['',...list('staff').map(x=>x.name),'أخرى'],1],['whoOther','اكتب الاسم']],{},v=>save(val(v,'who')),'تأكيد');return ask(`${me()}، تأكد إن خطوة "${s.title}" تمت؟`,()=>save(''))}
+ if(a=='done'){const s=j.steps[id];const save=who=>write('update','internal',job,{steps:{[id]:{done:true,who,...stamp()}},log:logEntry(s.title,'علّم تمّت')});if(NEEDWHO.includes(s.title))return sheet(`خطوة "${s.title}" تمت`,[['who','القائم بالعمل','select',['',...new Set([...Object.keys(RNAME).map(nameOf),...list('staff').map(x=>x.name)]),'أخرى'],1],['whoOther','اكتب الاسم']],{},v=>save(val(v,'who')),'تأكيد');return ask(`${me()}، تأكد إن خطوة "${s.title}" تمت؟`,()=>save(''))}
  if(a=='undo'){const s=j.steps[id];return ask(`تلغي علامة "${s.title}"؟ الإلغاء هيتسجل باسمك.`,()=>write('update','internal',job,{steps:{[id]:{done:false,skip:false,by:'',who:'',at:0}},log:logEntry(s.title,'ألغى علامة')}))}
  if(a=='skip'){const s=j.steps[id],jid=job;return ask(`${me()}، تأكد إن خطوة "${s.title}" لا تحتاج؟`,()=>write('update','internal',jid,{steps:{[id]:{done:true,skip:true,...stamp()}},log:logEntry(s.title,'علّم لا يحتاج')}))}
  if(a=='note'){const s=j.steps[id],jid=job;return sheet('أعمال المخرطة',[['note','نوع العمل','area']],{note:s.note},v=>write('update','internal',jid,{steps:{[id]:{note:v.note}},log:logEntry(s.title,'كتب نوع العمل في')}))}
@@ -271,11 +348,6 @@ document.addEventListener('click',e=>{
    return write('update','internal',job,{steps:{['x'+newId()]:{title:v.title,n,done:false,extra:true}},log:logEntry(v.title,'أضاف خطوة')})})}
  if(a=='tpl')return sheet('الخطوات الثابتة (كل خطوة في سطر)',[['steps','تتطبق على أي جهاز جديد','area',0,1]],{steps:template().join('\n')},v=>{const s=v.steps.split('\n').map(x=>x.trim()).filter(Boolean);if(!s.length)return false;return write('set','config','template',{steps:s})});
 });
-$('me').onchange=()=>{
- if($('me').value!='+')return ls('mc-me',$('me').value);
- $('me').value='';
- sheet('إضافة اسم للفريق',[['name','الاسم','',0,1]],{},async v=>{const id=newId();const ok=await write('set','staff',id,{name:v.name,at:Date.now()});if(ok){ls('mc-me',id);draw();$('me').value=id}return ok})
-};
 $('q').oninput=draw;
 document.addEventListener('change',async e=>{
  const t=e.target,k=t.dataset?.k;
@@ -296,7 +368,7 @@ document.addEventListener('change',async e=>{
  COLS.forEach(c=>db.collection(c).onSnapshot(s=>{
   D[c]={};s.docs.forEach(d=>D[c][d.id]=d.data());
   if(!s.metadata.fromCache)seen.add(c);
-  if(seen.size==COLS.length){if(!ready)queueSync();ready=true;clearTimeout(slow);st.hidden=true}
+  if(seen.size==COLS.length){const first=!ready;if(first)queueSync();ready=true;if(first)setTimeout(backfill,500);clearTimeout(slow);st.hidden=true}
   draw()
  },()=>{st.hidden=false;st.textContent='حصلت مشكلة في تحميل البيانات. اقفل الصفحة وافتحها تاني.'}))
 })();
