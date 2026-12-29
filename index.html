@@ -50,7 +50,7 @@ progress{width:100%;height:8px;accent-color:var(--acc)}
 #toast{position:fixed;bottom:14px;inset-inline:16px;background:var(--ink);color:var(--bg);padding:10px 14px;border-radius:8px;z-index:9}#toast:empty{display:none}
 </style>
 <div class="wrap">
-<header><h1>إدارة مركز الصيانة</h1>
+<header><h1>إدارة مركز الصيانة</h1><button type="button" data-a="sheet">📊 Google Sheet</button>
 <div class="who"><label for="me" class="m">أنا:</label><select id="me"></select></div></header>
 <div id="status" class="note">جاري تحميل البيانات…</div>
 <nav id="nav"></nav>
@@ -81,8 +81,11 @@ const merge=(a,b)=>{const o={...a};for(const k in b)o[k]=b[k]&&typeof b[k]=='obj
 async function write(op,col,id,data){
  if(!ready){toast('استنى تحميل البيانات');return false}
  try{
+  const sync=()=>{if(col!='staff')queueSync()};
   if(db){const r=db.doc(col+'/'+id);await(op=='del'?r.delete():r[op](data))}
   else{if(op=='del')delete D[col][id];else D[col][id]=op=='set'?data:merge(D[col][id],data);ls('mc-data',JSON.stringify(D));draw()}
+  if(col=='internal'&&op!='del')await autoReport(id);
+  sync();
   return true
  }catch(e){toast('لم يتم الحفظ. تأكد من الاتصال ومن أن حسابك له صلاحية التعديل.');return false}
 }
@@ -132,6 +135,33 @@ const F={
  external:[['date','تاريخ البلاغ','date'],['kind','نوع المهمة','select',['عطل','صيانة طارئة','زيارة خارجية']],['priority','الأولوية','select',['عاجل جدًا','عاجل','عادي']],['customer','العميل','',0,1],['site','العنوان / الموقع'],['phone','تليفون العميل','tel'],['equipment','المعدة / الموديل'],['fault','وصف العطل','area',0,1],['tech','الفني المكلف']],
  internal:[['date','تاريخ الاستلام','date'],['device','الجهاز اللي جه المركز','select',['كمبروسور','مجفف','أخرى']],['deviceOther','اكتب نوع الجهاز'],['kind','نوع العمل','select',['عمرة','تغيير سيل','أخرى']],['kindOther','اكتب العطل / الشغل المطلوب'],['customer','العميل','',0,1],['phone','تليفون العميل','tel'],['equipment','الماركة / الموديل','',0,1],['serial','الرقم المسلسل'],['due','ميعاد التسليم المتوقع','date'],['fault','حالة الجهاز عند الاستلام','area'],['tech','الفني المسؤول']]};
 const val=(x,k)=>x[k]=='أخرى'&&x[k+'Other']||x[k]||'';
+async function autoReport(id){
+ const j=D.internal[id];if(!j||j.reported)return;
+ const st=stepsOf(j),rid='job-'+id;
+ if(!st.length||st.some(s=>!s.done)||D.reports[rid])return;
+ const work=st.filter(s=>!s.skip).map(s=>s.title+(s.who?' - القائم بالعمل: '+s.who:'')+(s.note?' - '+s.note:'')).join('\n');
+ const ok=await write('set','reports',rid,{date:today(),customer:j.customer||'',site:'',equipment:[val(j,'device'),j.equipment].filter(Boolean).join(' '),serial:j.serial||'',hours:'',type:['عمرة','تغيير سيل'].includes(j.kind)?j.kind:'أخرى',fault:j.fault||'',work,parts:'',advice:'',tech:j.tech||'',no:nextNo('reports'),jobNo:j.no,...stamp()});
+ if(ok){await write('update','internal',id,{reported:true});toast('خلصت المهمة، واتعمل لها تقرير في "التقارير"')}
+}
+/* Google Sheet: the whole table is resent, so edits and deletes stay in step */
+let syncT;
+function queueSync(){clearTimeout(syncT);syncT=setTimeout(syncSheet,4000)}
+function sheetData(){
+ const asc=c=>list(c).sort((a,b)=>(a.no||0)-(b.no||0));
+ return {
+  'المهام الداخلية':[['رقم','تاريخ الاستلام','العميل','التليفون','الجهاز','نوع العمل','الماركة / الموديل','السيريال','التسليم المتوقع','حالة الاستلام','الفني','الحالة','الخطوات','آخر خطوة تمت','أعمال المخرطة','سجلها'],...asc('internal').map(j=>{const st=stepsOf(j),d=st.filter(s=>s.done),last=[...d].sort((a,b)=>b.at-a.at)[0];return[j.no,j.date,j.customer,j.phone,val(j,'device'),val(j,'kind'),j.equipment,j.serial,j.due,j.fault,j.tech,d.length==st.length?'خلص':j.due&&j.due<today()?'متأخر':'شغال',d.length+' من '+st.length,last?.title,st.map(s=>s.note).filter(Boolean).join(' / '),j.by]})],
+  'المهام الخارجية':[['رقم','التاريخ','النوع','الأولوية','العميل','العنوان','التليفون','المعدة','وصف العطل','الفني','الحالة','بدأها','أنهاها'],...asc('external').map(x=>[x.no,x.date,x.kind,x.priority,x.customer,x.site,x.phone,x.equipment,x.fault,x.tech,x.status,x.startBy,x.doneBy])],
+  'التقارير':[['رقم','التاريخ','العميل','الموقع','المعدة','السيريال','ساعات التشغيل','النوع','الشكوى','الأعمال التي تمت','قطع الغيار','التوصيات','الفني','كتبه'],...asc('reports').map(x=>[x.no,x.date,x.customer,x.site,x.equipment,x.serial,x.hours,x.type,x.fault,x.work,x.parts,x.advice,x.tech,x.by])]
+ }
+}
+async function syncSheet(manual){
+ const url=D.config.sheet?.url;if(!url||!ready)return;
+ try{
+  const r=await fetch(url,{method:'POST',body:JSON.stringify({token:await window.backend.token(),sheets:sheetData()})}),j=await r.json();
+  if(!j.ok)throw new Error(j.error);
+  if(manual)toast('الشيت اتحدّث')
+ }catch(e){toast('الشيت ماتحدّثش: '+e.message)}
+}
 const template=()=>D.config.template?.steps||DEF;
 const RP={fault:['faultPhotos','صور الشكوى / العطل'],work:['workPhotos','صور الأعمال التي تمت'],parts:['partsPhotos','صور القطع اللي اتركبت']};
 const PKEYS=['photos',...Object.values(RP).map(p=>p[0])];
@@ -219,6 +249,7 @@ document.addEventListener('click',e=>{
  if(a=='open'){job=id;return draw()}
  if(a=='print')return print(tab,id);
  if(a=='view'){sheet('صورة الجهاز',[],{},()=>{},'تمام');$('form').querySelector('h2').insertAdjacentHTML('afterend',`<img src="${esc(pic(id))}" alt="صورة الجهاز">`);const r=b.dataset.r,f=b.dataset.f;if(assets&&(r||job)){$('form').querySelector('.acts').insertAdjacentHTML('beforeend',btn('rmpic','حذف الصورة',id,'danger'));const rm=$('form').querySelector('[data-a=rmpic]');if(r){rm.dataset.r=r;rm.dataset.f=f}}return}
+ if(a=='sheet')return sheet('ربط Google Sheet',[['url','لينك السكريبت (آخره /exec)','url']],{url:D.config.sheet?.url},async v=>{if(v.url&&!v.url.startsWith('https://script.google.com/')){toast('اللينك لازم يبدأ بـ https://script.google.com/');return false}const ok=await write('set','config','sheet',{url:v.url});if(ok)await syncSheet(true);return ok},'حفظ وتحديث الشيت');
  if(!needMe())return;
  if(a=='rmpic'&&b.dataset.r){const r=b.dataset.r,f=b.dataset.f;return ask('تحذف الصورة دي نهائيًا؟',async()=>{const ok=await write('update','reports',r,{[f]:(D.reports[r][f]||[]).filter(p=>p!=id),editedBy:me()});if(ok)assets.delete(id).catch(()=>{});return ok})}
  if(a=='rmpic')return ask('تحذف الصورة دي نهائيًا؟',async()=>{const ok=await write('update','internal',job,{photos:(D.internal[job].photos||[]).filter(p=>p!=id),log:logEntry('صورة','حذف')});if(ok)assets.delete(id).catch(()=>{});return ok});
@@ -265,7 +296,7 @@ document.addEventListener('change',async e=>{
  COLS.forEach(c=>db.collection(c).onSnapshot(s=>{
   D[c]={};s.docs.forEach(d=>D[c][d.id]=d.data());
   if(!s.metadata.fromCache)seen.add(c);
-  if(seen.size==COLS.length){ready=true;clearTimeout(slow);st.hidden=true}
+  if(seen.size==COLS.length){if(!ready)queueSync();ready=true;clearTimeout(slow);st.hidden=true}
   draw()
  },()=>{st.hidden=false;st.textContent='حصلت مشكلة في تحميل البيانات. اقفل الصفحة وافتحها تاني.'}))
 })();

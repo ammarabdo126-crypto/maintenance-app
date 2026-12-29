@@ -16,6 +16,7 @@
     return cache.get(id);
   }
   window.backend = {
+    token: () => auth.currentUser.getIdToken(),
     pic: id => BLANK + encodeURIComponent(id),
     resolve: async src => src.startsWith(BLANK) ? getPhoto(decodeURIComponent(src.slice(BLANK.length))) : src
   };
