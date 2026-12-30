@@ -70,10 +70,10 @@
   window.claude = { use: async name => { await started; return { db, assets, downloads, user }[name]; } };
 
   function loginScreen() {
-    const el = document.createElement('form');
-    el.style.cssText = 'position:fixed;inset:0;z-index:30;background:var(--bg);display:flex;flex-direction:column;justify-content:center;gap:10px;padding:24px max(24px,calc(50% - 200px))';
-    el.innerHTML = '<h2>تسجيل الدخول</h2><input type="email" placeholder="الإيميل" autocomplete="username" required><input type="password" placeholder="الباسورد" autocomplete="current-password" required><button class="p">دخول</button><div class="bad" role="alert"></div>';
-    el.onsubmit = async e => {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;inset:0;z-index:30;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto';
+    el.innerHTML = '<form class="login"><img src="logo.png" alt="العاصمة" style="width:100%;height:auto;background:#fff;border-radius:12px"><div class="m">إدارة مركز الصيانة - سجّل دخولك</div><input type="email" placeholder="الإيميل" autocomplete="username" required><input type="password" placeholder="الباسورد" autocomplete="current-password" required><button class="p">دخول</button><div class="bad" role="alert"></div></form>';
+    el.firstChild.onsubmit = async e => {
       e.preventDefault();
       const [mail, pass] = el.querySelectorAll('input');
       try { await au.signInWithEmailAndPassword(auth, mail.value.trim(), pass.value); }
