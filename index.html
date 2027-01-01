@@ -341,6 +341,13 @@ async function print(col,id){
 const match=x=>{const q=$('q').value.trim().toLowerCase();return !q||[x.customer,x.serial,x.equipment,x.no,val(x,'device'),val(x,'kind')].join(' ').toLowerCase().includes(q)};
 const btn=(a,t,id='',c='')=>!can(a,id)?'':`<button type="button" class="${c}" data-a="${a}" data-id="${esc(id)}">${t}</button>`;
 const tel=p=>p?`<a class="call" href="tel:${esc(String(p).replace(/[^\d+]/g,''))}">📞 ${esc(p)}</a>`:'';
+// open before finished, then by urgency; list() already puts the newest first
+const urgency=(c,x)=>{
+ if(c=='external')return x.status=='تمت'?9:{'عاجل جدًا':0,'عاجل':1}[x.priority]??2;
+ if(c=='internal'){const open=stepsOf(x).some(s=>!s.done);return !open?9:x.due&&x.due<today()?0:2}
+ return 0
+};
+const order=(c,a)=>a.sort((x,y)=>urgency(c,x)-urgency(c,y));
 const head=x=>`<div class="row"><b>#${x.no} · ${esc(x.customer)}</b>`;
 const sub=x=>`<div class="m">${esc([val(x,'device'),val(x,'kind')&&tab=='internal'?val(x,'kind'):'',x.equipment,x.serial,x.date].filter(Boolean).join(' · '))}</div>`;
 function draw(){
@@ -361,7 +368,7 @@ function draw(){
  }else if(tab=='follow'||tab=='contracts'){
   h=(tab=='follow'?openFollow():openContracts()).filter(match).map(followCard).join('')||`<div class="card m">${tab=='follow'?'مفيش متابعات دلوقتي.':'مفيش عقود صيانة متسجلة.'}</div>`
  }else{
-  h=list(tab).filter(match).map(x=>{
+  h=order(tab,list(tab).filter(match)).map(x=>{
    if(tab=='internal'){const st=stepsOf(x),n=st.filter(s=>s.done).length,nx=st.find(s=>!s.done),late=nx&&x.due&&x.due<today();
     return `<div class="card ${nx?'':'fin'}">${head(x)}<span class="tag ${!nx?'good':late?'bad':'warn'}">${!nx?'خلص':late?'متأخر':'شغال'}</span></div>${sub(x)}<div>${tel(x.phone)}</div><progress max="${st.length||1}" value="${n}"></progress><div class="row"><span class="m">${nx?'التالي: '+esc(nx.title):'كل الخطوات تمت'} (${n}/${st.length})</span>${btn('open','متابعة',x.id,'p')}</div></div>`}
    if(tab=='external')return `<div class="card ${x.status=='تمت'?'fin':''}">${head(x)}<span class="tag ${x.status=='تمت'?'good':x.priority=='عاجل جدًا'?'bad':'warn'}">${esc(x.status)} · ${esc(x.priority)}</span></div>${sub(x)}<div>${esc(x.kind)}: ${nl(x.fault)}</div><div class="m">${esc([x.site,x.tech&&'الفني: '+x.tech].filter(Boolean).join(' · '))}</div><div>${tel(x.phone)}</div>${x.startBy?`<div class="m">بدأها: ${esc(x.startBy)} · ${when(x.startAt)}</div>`:''}${x.doneBy?`<div class="m">أنهاها: ${esc(x.doneBy)} · ${when(x.doneAt)}</div>`:''}<div class="acts">${x.status=='جديدة'?btn('start','بدء التنفيذ',x.id,'p'):x.status=='جاري'?btn('finish','تمّت المهمة',x.id,'p'):btn('reopen','إعادة فتح',x.id)}${btn('edit','تعديل',x.id)}${btn('print','طباعة',x.id)}${btn('rep','عمل تقرير',x.id)}${btn('del','حذف',x.id,'danger')}</div></div>`;
